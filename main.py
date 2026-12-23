@@ -132,6 +132,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _apply_runtime_config(args: argparse.Namespace) -> None:
     """Inject CLI settings into the module globals the tools read at call time."""
+    if args.max_workers < 1:
+        raise SystemExit("Startup Error: --max-workers must be at least 1.")
+
     inventory.tomlpath = args.tomlpath
     server.enable_config = args.enable_config
     server.output_save_threshold = args.output_save_threshold

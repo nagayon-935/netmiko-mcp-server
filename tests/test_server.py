@@ -408,3 +408,19 @@ def test_audit_attempt_failure_prevents_device_commands(monkeypatch, tool):
 
     assert stub.last_command is None
     assert stub.last_config_commands is None
+
+
+@pytest.mark.parametrize("workers", ["0", "-1"])
+def test_main_rejects_non_positive_max_workers(tmp_path, monkeypatch, workers):
+    import main
+
+    path = tmp_path / "devices.toml"
+    path.write_text("")
+    monkeypatch.setattr(inventory, "tomlpath", None)
+    monkeypatch.setattr(
+        main, "configure_audit_logger", lambda path: pytest.fail("startup continued")
+    )
+    monkeypatch.setattr(sys, "argv", ["main.py", str(path), "--max-workers", workers])
+
+    with pytest.raises(SystemExit, match="Startup Error: --max-workers"):
+        main.main()
