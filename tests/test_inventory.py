@@ -264,3 +264,16 @@ def test_group_members_are_deduplicated(tmp_path, monkeypatch):
     monkeypatch.setattr(inventory, "tomlpath", str(path))
 
     assert get_device_names("core") == ["router1"]
+
+
+@pytest.mark.parametrize("pre_commands", ["terminal length 0", ["ok", 1], [" "]])
+def test_device_rejects_invalid_pre_commands(pre_commands):
+    with pytest.raises(ValueError, match="'pre_commands' must be an array"):
+        Device(name="r1", device_type="cisco_ios", pre_commands=pre_commands)
+
+
+def test_device_accepts_pre_commands_array():
+    device = Device(
+        name="r1", device_type="cisco_ios", pre_commands=["terminal length 0"]
+    )
+    assert device.pre_commands == ["terminal length 0"]

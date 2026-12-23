@@ -92,6 +92,11 @@ class Device:
             or not all(isinstance(tag, str) and tag.strip() for tag in tags)
         ):
             raise ValueError("'tags' must be an array of non-empty strings")
+        if pre_commands is not None and (
+            not isinstance(pre_commands, list)
+            or not all(isinstance(cmd, str) and cmd.strip() for cmd in pre_commands)
+        ):
+            raise ValueError("'pre_commands' must be an array of non-empty strings")
         if device_type not in VALID_DEVICE_TYPES:
             raise ValueError(f"name:{name}, invalid device_type: '{device_type}'")
 
