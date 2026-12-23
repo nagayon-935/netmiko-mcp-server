@@ -24,7 +24,7 @@ from security import (
     validate_command,
     validate_config_command,
 )
-from tool_results import ToolFailure, structured_tool
+from tool_results import DeviceResults, ToolFailure, structured_tool
 
 logger = logging.getLogger("netmiko-mcp-server")
 
@@ -326,7 +326,7 @@ def send_command_and_get_output(
     )
 
 
-@structured_tool(mcp, per_device=True)
+@structured_tool(mcp)
 def send_command_to_group(
     device_or_group: str,
     command: str,
@@ -370,7 +370,7 @@ def send_command_to_group(
         }
 
     devs = inventory.devices
-    results: dict[str, Any] = {}
+    results = DeviceResults()
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_name = {

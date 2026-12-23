@@ -47,7 +47,15 @@ def result_payload(value: Any) -> dict[str, Any]:
     return {"ok": True, "data": value}
 
 
-def _group_payload(outputs: dict[str, Any]) -> dict[str, Any]:
+class DeviceResults(dict[str, Any]):
+    """Per-device outputs keyed by device name.
+
+    A distinct type so a device named "error" cannot be mistaken for the
+    {"error": ToolFailure} shape that reports failure of the whole call.
+    """
+
+
+def _group_payload(outputs: DeviceResults) -> dict[str, Any]:
     """Wrap each device's result separately and summarize the outcomes."""
     items = {name: result_payload(output) for name, output in outputs.items()}
     succeeded = sum(item["ok"] for item in items.values())
@@ -63,12 +71,12 @@ def _group_payload(outputs: dict[str, Any]) -> dict[str, Any]:
 
 
 def structured_tool(
-    mcp: "FastMCP", *, json_string: bool = False, per_device: bool = False
+    mcp: "FastMCP", *, json_string: bool = False
 ) -> Callable[[Callable[P, R]], Callable[P, R]]:
     """Register a structured MCP adapter, retaining the original Python helper.
 
     json_string: the helper returns a JSON document as text; decode it.
-    per_device: the helper returns {device name: output}; wrap each entry.
+    A DeviceResults return value has each device's entry wrapped separately.
     """
 
     def register(func: Callable[P, R]) -> Callable[P, R]:
@@ -84,12 +92,16 @@ def structured_tool(
                     execution_state=exc.execution_state,
                 )
             # Helpers annotated to return a dict report failure as {"error": ...}.
-            if isinstance(value, dict) and isinstance(value.get("error"), ToolFailure):
+            if (
+                isinstance(value, dict)
+                and not isinstance(value, DeviceResults)
+                and isinstance(value.get("error"), ToolFailure)
+            ):
                 value = value["error"]
 
             if isinstance(value, ToolFailure):
                 payload = result_payload(value)
-            elif per_device:
+            elif isinstance(value, DeviceResults):
                 payload = _group_payload(value)
             elif json_string:
                 payload = result_payload(json.loads(value))

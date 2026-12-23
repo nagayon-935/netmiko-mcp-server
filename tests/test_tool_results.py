@@ -211,3 +211,22 @@ def test_registration_preserves_original_tool_argument_schema():
     schema = tools["send_command_and_get_output"].inputSchema
     assert set(schema["required"]) == {"name", "command"}
     assert {"use_textfsm", "save_output"} <= set(schema["properties"])
+
+
+def test_failed_device_named_error_does_not_hide_other_results(device, monkeypatch):
+    bad = StubDevice(error=OSError("unreachable"))
+    monkeypatch.setattr(
+        server, "load_inventory", lambda: Inventory({"error": bad, "r1": device}, {})
+    )
+    payload = call(
+        "send_command_to_group", device_or_group="all", command="show version"
+    )
+    assert payload["summary"] == {"total": 2, "succeeded": 1, "failed": 1}
+    assert payload["data"]["r1"] == {"ok": True, "data": "ok"}
+    assert payload["data"]["error"]["error"]["code"] == "CONNECTION_FAILED"
+
+
+def test_group_level_failure_is_reported_as_a_single_error(device):
+    payload = call("send_command_to_group", device_or_group="r1", command="reload")
+    assert payload["error"]["code"] == "NO_ALLOW_MATCH"
+    assert "data" not in payload
