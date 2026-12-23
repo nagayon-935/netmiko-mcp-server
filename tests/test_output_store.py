@@ -131,3 +131,21 @@ def test_read_output_rejects_invalid_pagination(offset, limit):
     assert output_store.read_output("router1", filename, offset, limit).startswith(
         "Error:"
     )
+
+
+def test_list_outputs_is_newest_first_across_commands(monkeypatch):
+    saved = []
+    for day, command in enumerate(["show version", "show bgp", "show run"], start=1):
+
+        class FixedDatetime:
+            @staticmethod
+            def now(tz, day=day):
+                return datetime(2026, 1, day, tzinfo=timezone.utc)
+
+        monkeypatch.setattr(output_store, "datetime", FixedDatetime)
+        saved.append(output_store.save_output("router1", command, "x"))
+
+    # A file without a timestamp (placed by hand) sorts last.
+    (Path(output_store.output_dir) / "router1" / "zzz.txt").write_text("x")
+
+    assert output_store.list_outputs("router1") == [*reversed(saved), "zzz.txt"]
