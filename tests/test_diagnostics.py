@@ -190,3 +190,25 @@ def test_doctor_cli_exits_without_starting_server(
         if not valid
         else "Result: ready" in format_diagnostics(report)
     )
+
+
+def test_malformed_key_does_not_blame_a_valid_inventory(settings, monkeypatch):
+    from pathlib import Path
+
+    token = encrypt_value("DO_NOT_EXPOSE", generate_key())
+    Path(settings.inventory_path).write_text(
+        f'[r1]\nhostname = "192.0.2.1"\ndevice_type = "cisco_ios"\npassword = "{token}"\n'
+    )
+    monkeypatch.setenv(KEY_ENV_VAR, "not-a-fernet-key")
+
+    messages = [check["message"] for check in errors(run_diagnostics(settings))]
+
+    assert "Encrypted credentials cannot be decrypted." in messages
+
+
+def test_encrypt_value_cli_reports_a_malformed_key(monkeypatch):
+    monkeypatch.setenv(KEY_ENV_VAR, "not-a-fernet-key")
+    monkeypatch.setattr(sys, "argv", ["main.py", "--encrypt-value", "x"])
+
+    with pytest.raises(SystemExit, match=f"Startup Error: {KEY_ENV_VAR}"):
+        main.main()

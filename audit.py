@@ -13,8 +13,10 @@ unlogged commands to continue executing silently.
 
 import json
 import logging
+import os
 import sys
 from datetime import datetime, timezone
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +83,16 @@ class _FailClosedFileHandler(logging.FileHandler):
     The stdlib default swallows emit() exceptions via handleError(). For an
     audit trail that must never silently go dark, a failed write should
     propagate so the caller (and thus the tool invocation) fails instead.
+    A new log file is owner-only from creation, not only after a later chmod.
     """
+
+    def _open(self) -> TextIOWrapper:
+        return open(
+            self.baseFilename,
+            "a",
+            encoding=self.encoding,
+            opener=lambda path, flags: os.open(path, flags, 0o600),
+        )
 
     def handleError(self, record: logging.LogRecord) -> None:
         _, exc_value, _ = sys.exc_info()

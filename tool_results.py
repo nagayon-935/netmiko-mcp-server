@@ -47,11 +47,37 @@ def result_payload(value: Any) -> dict[str, Any]:
     return {"ok": True, "data": value}
 
 
-_JSON_STRING_TOOLS = frozenset({"get_network_device_list", "list_device_outputs"})
+class DeviceResults(dict[str, Any]):
+    """Per-device outputs keyed by device name.
+
+    A distinct type so a device named "error" cannot be mistaken for the
+    {"error": ToolFailure} shape that reports failure of the whole call.
+    """
 
 
-def structured_tool(mcp: "FastMCP") -> Callable[[Callable[P, R]], Callable[P, R]]:
-    """Register a structured MCP adapter, retaining the original Python helper."""
+def _group_payload(outputs: DeviceResults) -> dict[str, Any]:
+    """Wrap each device's result separately and summarize the outcomes."""
+    items = {name: result_payload(output) for name, output in outputs.items()}
+    succeeded = sum(item["ok"] for item in items.values())
+    return {
+        "ok": succeeded == len(items),
+        "data": items,
+        "summary": {
+            "total": len(items),
+            "succeeded": succeeded,
+            "failed": len(items) - succeeded,
+        },
+    }
+
+
+def structured_tool(
+    mcp: "FastMCP", *, json_string: bool = False
+) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """Register a structured MCP adapter, retaining the original Python helper.
+
+    json_string: the helper returns a JSON document as text; decode it.
+    A DeviceResults return value has each device's entry wrapped separately.
+    """
 
     def register(func: Callable[P, R]) -> Callable[P, R]:
         @wraps(func)
@@ -65,33 +91,20 @@ def structured_tool(mcp: "FastMCP") -> Callable[[Callable[P, R]], Callable[P, R]
                     next_action="Restore audit logging. If execution_state is unknown, inspect device state before repeating the operation.",
                     execution_state=exc.execution_state,
                 )
+            # Helpers annotated to return a dict report failure as {"error": ...}.
             if (
-                func.__name__ in _JSON_STRING_TOOLS
-                and isinstance(value, str)
-                and not isinstance(value, ToolFailure)
+                isinstance(value, dict)
+                and not isinstance(value, DeviceResults)
+                and isinstance(value.get("error"), ToolFailure)
             ):
-                value = json.loads(value)
-            if func.__name__ == "send_command_to_group" and isinstance(value, dict):
-                if isinstance(value.get("error"), ToolFailure):
-                    payload = result_payload(value["error"])
-                else:
-                    items = {
-                        name: result_payload(output) for name, output in value.items()
-                    }
-                    succeeded = sum(item["ok"] for item in items.values())
-                    payload = {
-                        "ok": succeeded == len(items),
-                        "data": items,
-                        "summary": {
-                            "total": len(items),
-                            "succeeded": succeeded,
-                            "failed": len(items) - succeeded,
-                        },
-                    }
-            elif isinstance(value, dict) and isinstance(
-                value.get("error"), ToolFailure
-            ):
-                payload = result_payload(value["error"])
+                value = value["error"]
+
+            if isinstance(value, ToolFailure):
+                payload = result_payload(value)
+            elif isinstance(value, DeviceResults):
+                payload = _group_payload(value)
+            elif json_string:
+                payload = result_payload(json.loads(value))
             else:
                 payload = result_payload(value)
             return CallToolResult(

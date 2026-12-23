@@ -5,6 +5,7 @@ import pytest
 from mcp.types import CallToolResult
 from netmiko import exceptions
 
+import inventory
 import output_store
 import server
 from audit import AuditWriteError, configure_audit_logger
@@ -211,3 +212,52 @@ def test_registration_preserves_original_tool_argument_schema():
     schema = tools["send_command_and_get_output"].inputSchema
     assert set(schema["required"]) == {"name", "command"}
     assert {"use_textfsm", "save_output"} <= set(schema["properties"])
+
+
+def test_failed_device_named_error_does_not_hide_other_results(device, monkeypatch):
+    bad = StubDevice(error=OSError("unreachable"))
+    monkeypatch.setattr(
+        server, "load_inventory", lambda: Inventory({"error": bad, "r1": device}, {})
+    )
+    payload = call(
+        "send_command_to_group", device_or_group="all", command="show version"
+    )
+    assert payload["summary"] == {"total": 2, "succeeded": 1, "failed": 1}
+    assert payload["data"]["r1"] == {"ok": True, "data": "ok"}
+    assert payload["data"]["error"]["error"]["code"] == "CONNECTION_FAILED"
+
+
+def test_group_level_failure_is_reported_as_a_single_error(device):
+    payload = call("send_command_to_group", device_or_group="r1", command="reload")
+    assert payload["error"]["code"] == "NO_ALLOW_MATCH"
+    assert "data" not in payload
+
+
+@pytest.mark.parametrize("target", ["nope", "stale"])
+@pytest.mark.parametrize(
+    "tool_name, arguments",
+    [
+        ("list_device_outputs", {}),
+        ("send_command_to_group", {"command": "show version"}),
+    ],
+)
+def test_unresolvable_target_is_not_reported_as_a_broken_inventory(
+    device, monkeypatch, tmp_path, tool_name, arguments, target
+):
+    path = tmp_path / "devices.toml"
+    path.write_text('[groups]\nstale = ["removed"]\n')
+    monkeypatch.setattr(inventory, "tomlpath", str(path))
+    monkeypatch.setattr(server, "load_inventory", inventory.load_inventory)
+    payload = call(tool_name, device_or_group=target, **arguments)
+    assert payload["error"]["code"] == "TARGET_NOT_FOUND"
+    assert target in payload["error"]["message"]
+
+
+def test_list_device_outputs_still_reports_a_broken_inventory(
+    device, monkeypatch, tmp_path
+):
+    path = tmp_path / "devices.toml"
+    path.write_text('r1 = "not a table"\n')
+    monkeypatch.setattr(inventory, "tomlpath", str(path))
+    payload = call("list_device_outputs", device_or_group="r1")
+    assert payload["error"]["code"] == "INVENTORY_UNAVAILABLE"

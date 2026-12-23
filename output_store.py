@@ -8,6 +8,7 @@ discover and page through what was saved.
 
 import json
 import os
+import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,6 +39,10 @@ _UNSAFE_PATH_SUBSTRINGS: list[str] = [
     "⧹",
 ]
 _UNSAFE_PATH_VALUES: frozenset[str] = frozenset({"", "."})
+
+
+# The timestamp save_output() embeds, followed by mkstemp's random suffix.
+_SAVED_TIMESTAMP_RE = re.compile(r"_(\d{8}_\d{6}_\d{6})_[a-z0-9_]{8}\.txt$")
 
 
 def _validate_path_component(value: str, label: str) -> None:
@@ -114,6 +119,12 @@ def save_output(device_name: str, command: str, output: Any) -> str:
     return file_path.name
 
 
+def _newest_first_key(filename: str) -> tuple[str, str]:
+    """Order by save time, not by the command name that starts the filename."""
+    match = _SAVED_TIMESTAMP_RE.search(filename)
+    return (match.group(1) if match else "", filename)
+
+
 def list_outputs(device_name: str) -> list[str]:
     """List saved output filenames for device_name, newest first."""
     device_dir = _device_directory(device_name)
@@ -126,6 +137,7 @@ def list_outputs(device_name: str) -> list[str]:
             for f in device_dir.glob("*.txt")
             if _restricted_path(base_dir, f).is_file()
         ),
+        key=_newest_first_key,
         reverse=True,
     )
 

@@ -47,3 +47,13 @@ def test_decrypt_value_raises_on_wrong_key(monkeypatch):
 
 def test_is_encrypted_false_for_plain_string():
     assert is_encrypted("plaintext") is False
+
+
+def test_decrypt_value_raises_runtime_error_on_malformed_key(monkeypatch):
+    token = encrypt_value("hunter2", generate_key())
+    monkeypatch.setenv(KEY_ENV_VAR, "not-a-fernet-key")
+
+    with pytest.raises(RuntimeError, match=KEY_ENV_VAR) as excinfo:
+        decrypt_value(token)
+
+    assert "not-a-fernet-key" not in str(excinfo.value)

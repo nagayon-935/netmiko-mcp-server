@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
@@ -16,9 +17,20 @@ from audit import (
     log_command_attempt,
     log_connection_outcome,
 )
-from inventory import Device, get_device_names, load_config_toml, load_inventory
-from security import CommandPolicy, validate_command, validate_config_command
-from tool_results import ToolFailure, structured_tool
+from inventory import (
+    Device,
+    TargetNotFoundError,
+    get_device_names,
+    load_config_toml,
+    load_inventory,
+)
+from security import (
+    CommandPolicy,
+    ValidationResult,
+    validate_command,
+    validate_config_command,
+)
+from tool_results import DeviceResults, ToolFailure, structured_tool
 
 logger = logging.getLogger("netmiko-mcp-server")
 
@@ -49,6 +61,14 @@ def _inventory_failure() -> ToolFailure:
         "Inventory Error: device inventory or credentials could not be loaded.",
         code="INVENTORY_UNAVAILABLE",
         next_action="Check the inventory file, device types, group references, and inventory encryption key on the server.",
+    )
+
+
+def _target_not_found(exc: TargetNotFoundError) -> ToolFailure:
+    return ToolFailure(
+        f"Inventory Error: {exc}",
+        code="TARGET_NOT_FOUND",
+        next_action="Select an exact registered device or group, and check its members.",
     )
 
 
@@ -109,7 +129,7 @@ def _connection_failure(exc: Exception, *, configuration: bool = False) -> ToolF
     )
 
 
-@structured_tool(mcp)
+@structured_tool(mcp, json_string=True)
 def get_network_device_list() -> str:
     """
     List all network devices that are controllable through this netmiko MCP server.
@@ -177,6 +197,48 @@ def find_network_devices(
     }
 
 
+def _audit_validation(
+    tool: str, device: str, command: str, result: ValidationResult
+) -> None:
+    """Record a policy decision; call before acting on it, even when denied."""
+    log_command_attempt(
+        tool=tool,
+        device=device,
+        command=command,
+        verdict="ALLOWED" if result.allowed else "DENIED",
+        reason=result.reason,
+    )
+
+
+def _run_audited(
+    tool: str,
+    device_name: str,
+    command: str,
+    operation: Callable[[], Any],
+    *,
+    configuration: bool = False,
+) -> Any:
+    """Run a device operation and record its outcome.
+
+    Returns the operation's output, or a ToolFailure on a connection error.
+    """
+    try:
+        output = operation()
+        log_connection_outcome(
+            tool=tool, device=device_name, command=command, outcome=OUTCOME_SUCCESS
+        )
+        return output
+    except CONNECTION_ERRORS as exc:
+        log_connection_outcome(
+            tool=tool,
+            device=device_name,
+            command=command,
+            outcome=OUTCOME_CONNECTION_ERROR,
+            detail=type(exc).__name__,
+        )
+        return _connection_failure(exc, configuration=configuration)
+
+
 def _maybe_save_output(
     device_name: str, command: str, output: Any, save_output: bool
 ) -> Any:
@@ -215,23 +277,14 @@ def _execute_show_command(
     tools apply the same connection-error handling, audit logging, and
     output-size policy.
     """
-    try:
-        output = device.send_command(normalized_command, use_textfsm=use_textfsm)
-        log_connection_outcome(
-            tool=tool,
-            device=device_name,
-            command=original_command,
-            outcome=OUTCOME_SUCCESS,
-        )
-    except CONNECTION_ERRORS as exc:
-        log_connection_outcome(
-            tool=tool,
-            device=device_name,
-            command=original_command,
-            outcome=OUTCOME_CONNECTION_ERROR,
-            detail=type(exc).__name__,
-        )
-        return _connection_failure(exc)
+    output = _run_audited(
+        tool,
+        device_name,
+        original_command,
+        lambda: device.send_command(normalized_command, use_textfsm=use_textfsm),
+    )
+    if isinstance(output, ToolFailure):
+        return output
 
     try:
         return _maybe_save_output(device_name, original_command, output, save_output)
@@ -264,13 +317,7 @@ def send_command_and_get_output(
     list_device_outputs and read_device_output to retrieve saved content.
     """
     result = validate_command(command, command_policy)
-    log_command_attempt(
-        tool="send_command_and_get_output",
-        device=name,
-        command=command,
-        verdict="ALLOWED" if result.allowed else "DENIED",
-        reason=result.reason,
-    )
+    _audit_validation("send_command_and_get_output", name, command, result)
     if not result.allowed:
         logger.warning("blocked command for %s: %s (%s)", name, command, result.reason)
         return _show_command_denied(result.reason)
@@ -315,12 +362,8 @@ def send_command_to_group(
         A dict mapping each device name to its output (or an error string).
     """
     result = validate_command(command, command_policy)
-    log_command_attempt(
-        tool="send_command_to_group",
-        device=f"GROUP:{device_or_group}",
-        command=command,
-        verdict="ALLOWED" if result.allowed else "DENIED",
-        reason=result.reason,
+    _audit_validation(
+        "send_command_to_group", f"GROUP:{device_or_group}", command, result
     )
     if not result.allowed:
         return {"error": _show_command_denied(result.reason)}
@@ -331,17 +374,11 @@ def send_command_to_group(
         return {"error": _inventory_failure()}
     try:
         device_names = inventory.get_device_names(device_or_group)
-    except ValueError as e:
-        return {
-            "error": ToolFailure(
-                f"Inventory Error: {e}",
-                code="TARGET_NOT_FOUND",
-                next_action="Select an exact registered device or group, and check its members.",
-            )
-        }
+    except TargetNotFoundError as exc:
+        return {"error": _target_not_found(exc)}
 
     devs = inventory.devices
-    results: dict[str, Any] = {}
+    results = DeviceResults()
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_name = {
@@ -364,7 +401,7 @@ def send_command_to_group(
     return results
 
 
-@structured_tool(mcp)
+@structured_tool(mcp, json_string=True)
 def list_device_outputs(device_or_group: str) -> str:
     """
     List saved output files for a device, group, or 'all'.
@@ -374,6 +411,8 @@ def list_device_outputs(device_or_group: str) -> str:
     """
     try:
         device_names = get_device_names(device_or_group)
+    except TargetNotFoundError as exc:
+        return _target_not_found(exc)
     except INVENTORY_ERRORS:
         return _inventory_failure()
     try:
@@ -421,11 +460,12 @@ def set_config_commands_and_commit_or_save(name: str, commands: list[str]) -> st
     Certain state-changing commands (interface shutdown, clear)
     are always denied regardless of configuration.
     """
+    tool = "set_config_commands_and_commit_or_save"
     joined_commands = "; ".join(commands)
 
     if not enable_config:
         log_command_attempt(
-            tool="set_config_commands_and_commit_or_save",
+            tool=tool,
             device=name,
             command=joined_commands,
             verdict="DENIED",
@@ -439,7 +479,7 @@ def set_config_commands_and_commit_or_save(name: str, commands: list[str]) -> st
 
     if not commands:
         log_command_attempt(
-            tool="set_config_commands_and_commit_or_save",
+            tool=tool,
             device=name,
             command=joined_commands,
             verdict="DENIED",
@@ -454,13 +494,7 @@ def set_config_commands_and_commit_or_save(name: str, commands: list[str]) -> st
     normalized_commands: list[str] = []
     for cmd in commands:
         result = validate_config_command(cmd, config_command_policy)
-        log_command_attempt(
-            tool="set_config_commands_and_commit_or_save",
-            device=name,
-            command=cmd,
-            verdict="ALLOWED" if result.allowed else "DENIED",
-            reason=result.reason,
-        )
+        _audit_validation(tool, name, cmd, result)
         if not result.allowed:
             logger.warning(
                 "blocked config command for %s: %s (%s)", name, cmd, result.reason
@@ -479,23 +513,13 @@ def set_config_commands_and_commit_or_save(name: str, commands: list[str]) -> st
     if name not in devs:
         return _device_not_found(name, "set_config")
 
-    try:
-        ret = devs[name].send_config_set_and_commit_and_save(normalized_commands)
-        log_connection_outcome(
-            tool="set_config_commands_and_commit_or_save",
-            device=name,
-            command=joined_commands,
-            outcome=OUTCOME_SUCCESS,
-        )
-    except CONNECTION_ERRORS as exc:
-        ret = _connection_failure(exc, configuration=True)
-        log_connection_outcome(
-            tool="set_config_commands_and_commit_or_save",
-            device=name,
-            command=joined_commands,
-            outcome=OUTCOME_CONNECTION_ERROR,
-            detail=type(exc).__name__,
-        )
+    ret = _run_audited(
+        tool,
+        name,
+        joined_commands,
+        lambda: devs[name].send_config_set_and_commit_and_save(normalized_commands),
+        configuration=True,
+    )
 
     logger.info("set: name=%s commands=%s", name, commands)
 

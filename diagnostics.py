@@ -7,11 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from cryptography.fernet import Fernet
-
-from credential_crypto import KEY_ENV_VAR
+from credential_crypto import KEY_ENV_VAR, validate_key
 from http_auth import BEARER_TOKEN_ENV_VAR, parse_allowed_subnets
-from inventory import Inventory, _parse_devices, _parse_groups
+from inventory import Inventory
 from security import load_command_policies, validate_command_lists
 
 
@@ -65,7 +63,7 @@ def _inventory_checks(path: str) -> list[dict[str, str]]:
             )
         ]
     try:
-        snapshot = Inventory(_parse_devices(data), _parse_groups(data))
+        snapshot = Inventory.from_dict(data)
         for device in snapshot.devices.values():
             if device.key_file is not None and not isinstance(device.key_file, str):
                 raise TypeError("key_file must be a path string")
@@ -167,31 +165,33 @@ def _inspect_storage_path(
     )
 
 
-def run_diagnostics(settings: DiagnosticSettings) -> dict[str, Any]:
-    """Return checks and remedies without exposing credential or token values."""
-    checks: list[dict[str, str]] = []
+def _key_checks() -> list[dict[str, str]]:
     key = os.environ.get(KEY_ENV_VAR, "").strip()
-    if key:
-        try:
-            Fernet(key.encode("utf-8"))
-        except (ValueError, TypeError):
-            checks.append(
-                _check(
-                    "inventory_key",
-                    "error",
-                    "Inventory encryption key is malformed.",
-                    f"Generate a valid key and supply it through {KEY_ENV_VAR}; do not replace a key without re-encrypting its inventory.",
-                )
+    if not key:
+        return []
+    try:
+        validate_key(key)
+    except (ValueError, TypeError):
+        return [
+            _check(
+                "inventory_key",
+                "error",
+                "Inventory encryption key is malformed.",
+                f"Generate a valid key and supply it through {KEY_ENV_VAR}; do not replace a key without re-encrypting its inventory.",
             )
-        else:
-            checks.append(
-                _check(
-                    "inventory_key",
-                    "ok",
-                    "Inventory encryption key has a valid format.",
-                )
+        ]
+    else:
+        return [
+            _check(
+                "inventory_key",
+                "ok",
+                "Inventory encryption key has a valid format.",
             )
-    checks.extend(_inventory_checks(settings.inventory_path))
+        ]
+
+
+def _policy_checks(settings: DiagnosticSettings) -> list[dict[str, str]]:
+    checks: list[dict[str, str]] = []
     try:
         show, config = load_command_policies(settings.commands_path)
         errors = validate_command_lists(show) + validate_command_lists(config)
@@ -244,8 +244,65 @@ def run_diagnostics(settings: DiagnosticSettings) -> dict[str, Any]:
                 "Use valid TOML with arrays of non-empty command strings.",
             )
         )
-    checks.append(_path_check("audit_log", settings.audit_log_file, directory=False))
-    checks.append(_path_check("output_dir", settings.output_dir, directory=True))
+    return checks
+
+
+def _sse_checks(settings: DiagnosticSettings) -> list[dict[str, str]]:
+    checks: list[dict[str, str]] = []
+    try:
+        networks = parse_allowed_subnets(settings.allowed_subnet)
+        bind = ipaddress.ip_address(settings.bind)
+        if not any(bind in net for net in networks) or not 1 <= settings.port <= 65535:
+            raise ValueError("Invalid SSE binding")
+    except ValueError:
+        checks.append(
+            _check(
+                "sse_binding",
+                "error",
+                "SSE bind, subnet, or port is invalid.",
+                "Use an IP bind inside --allowed-subnet and a port between 1 and 65535.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "sse_binding",
+                "ok",
+                "SSE binding configuration is valid; the port was not opened.",
+            )
+        )
+    if settings.no_http_auth:
+        checks.append(
+            _check(
+                "http_auth",
+                "warning",
+                "HTTP authentication is disabled.",
+                "Enable bearer authentication for remote access.",
+            )
+        )
+    elif not os.environ.get(BEARER_TOKEN_ENV_VAR, "").strip():
+        checks.append(
+            _check(
+                "http_auth",
+                "error",
+                "SSE bearer token is missing.",
+                f"Set {BEARER_TOKEN_ENV_VAR} in the server environment.",
+            )
+        )
+    else:
+        checks.append(_check("http_auth", "ok", "SSE bearer token is present."))
+    return checks
+
+
+def run_diagnostics(settings: DiagnosticSettings) -> dict[str, Any]:
+    """Return checks and remedies without exposing credential or token values."""
+    checks = [
+        *_key_checks(),
+        *_inventory_checks(settings.inventory_path),
+        *_policy_checks(settings),
+        _path_check("audit_log", settings.audit_log_file, directory=False),
+        _path_check("output_dir", settings.output_dir, directory=True),
+    ]
     if settings.max_workers < 1 or settings.output_save_threshold < 0:
         checks.append(
             _check(
@@ -256,51 +313,7 @@ def run_diagnostics(settings: DiagnosticSettings) -> dict[str, Any]:
             )
         )
     if settings.sse:
-        try:
-            networks = parse_allowed_subnets(settings.allowed_subnet)
-            bind = ipaddress.ip_address(settings.bind)
-            if (
-                not any(bind in net for net in networks)
-                or not 1 <= settings.port <= 65535
-            ):
-                raise ValueError("Invalid SSE binding")
-        except ValueError:
-            checks.append(
-                _check(
-                    "sse_binding",
-                    "error",
-                    "SSE bind, subnet, or port is invalid.",
-                    "Use an IP bind inside --allowed-subnet and a port between 1 and 65535.",
-                )
-            )
-        else:
-            checks.append(
-                _check(
-                    "sse_binding",
-                    "ok",
-                    "SSE binding configuration is valid; the port was not opened.",
-                )
-            )
-        if settings.no_http_auth:
-            checks.append(
-                _check(
-                    "http_auth",
-                    "warning",
-                    "HTTP authentication is disabled.",
-                    "Enable bearer authentication for remote access.",
-                )
-            )
-        elif not os.environ.get(BEARER_TOKEN_ENV_VAR, "").strip():
-            checks.append(
-                _check(
-                    "http_auth",
-                    "error",
-                    "SSE bearer token is missing.",
-                    f"Set {BEARER_TOKEN_ENV_VAR} in the server environment.",
-                )
-            )
-        else:
-            checks.append(_check("http_auth", "ok", "SSE bearer token is present."))
+        checks.extend(_sse_checks(settings))
     failed = any(check["status"] == "error" for check in checks)
     return {"ok": not failed, "device_connections_attempted": False, "checks": checks}
 

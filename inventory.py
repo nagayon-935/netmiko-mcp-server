@@ -5,6 +5,7 @@ import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from netmiko import ConnectHandler
@@ -18,6 +19,12 @@ logger = logging.getLogger("netmiko-mcp-server")
 # device entries out of the inventory file. inventory_builder imports this so
 # the two modules cannot drift apart.
 RESERVED_KEYS = frozenset({"default", "groups"})
+
+# Every platform name netmiko accepts, shared with inventory_builder.
+VALID_DEVICE_TYPES: tuple[str, ...] = tuple(platforms) + tuple(telnet_platforms)
+
+# Optional free-text device fields that are safe to expose to clients.
+METADATA_FIELDS = ("site", "role", "environment", "description")
 
 # Device fields that may hold an encrypted (`enc:`-prefixed) value.
 _ENCRYPTABLE_FIELDS = ("password", "secret")
@@ -85,7 +92,12 @@ class Device:
             or not all(isinstance(tag, str) and tag.strip() for tag in tags)
         ):
             raise ValueError("'tags' must be an array of non-empty strings")
-        if device_type not in platforms + telnet_platforms:
+        if pre_commands is not None and (
+            not isinstance(pre_commands, list)
+            or not all(isinstance(cmd, str) and cmd.strip() for cmd in pre_commands)
+        ):
+            raise ValueError("'pre_commands' must be an array of non-empty strings")
+        if device_type not in VALID_DEVICE_TYPES:
             raise ValueError(f"name:{name}, invalid device_type: '{device_type}'")
 
         if port is None:
@@ -117,7 +129,7 @@ class Device:
             "device_type": self.device_type,
             "port": self.port,
         }
-        for field in ("site", "role", "environment", "description"):
+        for field in METADATA_FIELDS:
             value = getattr(self, field)
             if value:
                 result[field] = value
@@ -195,11 +207,15 @@ class Device:
         return output
 
 
+def _read_toml(path: str | Path) -> dict[str, Any]:
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
 def _load_toml() -> dict[str, Any]:
     if not tomlpath:
         raise RuntimeError("config toml is not specified")
-    with open(tomlpath, "rb") as f:
-        return tomllib.load(f)
+    return _read_toml(tomlpath)
 
 
 def _parse_devices(data: dict[str, Any]) -> dict[str, Device]:
@@ -241,12 +257,21 @@ def _parse_groups(data: dict[str, Any]) -> dict[str, list[str]]:
     return groups
 
 
+class TargetNotFoundError(ValueError):
+    """A device or group name does not resolve against a readable inventory."""
+
+
 @dataclass(frozen=True)
 class Inventory:
     """Devices and groups parsed from one version of the inventory file."""
 
     devices: dict[str, Device]
     groups: dict[str, list[str]]
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Inventory":
+        """Build an inventory from already-parsed TOML data."""
+        return cls(devices=_parse_devices(data), groups=_parse_groups(data))
 
     def describe_groups(self) -> dict[str, list[str]]:
         """Validate group names and return deduplicated member device names."""
@@ -311,15 +336,7 @@ class Inventory:
                 continue
             searchable = [
                 str(device.get(field, ""))
-                for field in (
-                    "name",
-                    "hostname",
-                    "device_type",
-                    "site",
-                    "role",
-                    "environment",
-                    "description",
-                )
+                for field in ("name", "hostname", "device_type", *METADATA_FIELDS)
             ]
             searchable.extend(device["groups"])
             searchable.extend(device.get("tags", []))
@@ -336,17 +353,19 @@ class Inventory:
             names = self.groups[device_or_group]
             unknown = [name for name in names if name not in self.devices]
             if unknown:
-                raise ValueError(
+                raise TargetNotFoundError(
                     f"group '{device_or_group}' references unknown device(s): {unknown}"
                 )
             return list(dict.fromkeys(names))
-        raise ValueError(f"no device or group named '{device_or_group}'")
+        raise TargetNotFoundError(f"no device or group named '{device_or_group}'")
 
 
-def load_inventory() -> Inventory:
-    """Re-read the inventory once, keeping device and group resolution consistent."""
-    data = _load_toml()
-    return Inventory(devices=_parse_devices(data), groups=_parse_groups(data))
+def load_inventory(path: str | Path | None = None) -> Inventory:
+    """Re-read the inventory once, keeping device and group resolution consistent.
+
+    Reads the server's configured tomlpath unless another path is given.
+    """
+    return Inventory.from_dict(_load_toml() if path is None else _read_toml(path))
 
 
 def load_config_toml() -> dict[str, Device]:
@@ -361,7 +380,7 @@ def load_groups() -> dict[str, list[str]]:
 def get_device_names(device_or_group: str) -> list[str]:
     """Resolve a device name, group name, or 'all' to a list of device names.
 
-    Raises ValueError if device_or_group is none of the above, or if a group
+    Raises TargetNotFoundError if device_or_group is none of the above, or if a group
     references a device name that is not defined in the inventory.
     """
     return load_inventory().get_device_names(device_or_group)
