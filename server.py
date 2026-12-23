@@ -17,7 +17,13 @@ from audit import (
     log_command_attempt,
     log_connection_outcome,
 )
-from inventory import Device, get_device_names, load_config_toml, load_inventory
+from inventory import (
+    Device,
+    TargetNotFoundError,
+    get_device_names,
+    load_config_toml,
+    load_inventory,
+)
 from security import (
     CommandPolicy,
     ValidationResult,
@@ -55,6 +61,14 @@ def _inventory_failure() -> ToolFailure:
         "Inventory Error: device inventory or credentials could not be loaded.",
         code="INVENTORY_UNAVAILABLE",
         next_action="Check the inventory file, device types, group references, and inventory encryption key on the server.",
+    )
+
+
+def _target_not_found(exc: TargetNotFoundError) -> ToolFailure:
+    return ToolFailure(
+        f"Inventory Error: {exc}",
+        code="TARGET_NOT_FOUND",
+        next_action="Select an exact registered device or group, and check its members.",
     )
 
 
@@ -360,14 +374,8 @@ def send_command_to_group(
         return {"error": _inventory_failure()}
     try:
         device_names = inventory.get_device_names(device_or_group)
-    except ValueError as e:
-        return {
-            "error": ToolFailure(
-                f"Inventory Error: {e}",
-                code="TARGET_NOT_FOUND",
-                next_action="Select an exact registered device or group, and check its members.",
-            )
-        }
+    except TargetNotFoundError as exc:
+        return {"error": _target_not_found(exc)}
 
     devs = inventory.devices
     results = DeviceResults()
@@ -403,6 +411,8 @@ def list_device_outputs(device_or_group: str) -> str:
     """
     try:
         device_names = get_device_names(device_or_group)
+    except TargetNotFoundError as exc:
+        return _target_not_found(exc)
     except INVENTORY_ERRORS:
         return _inventory_failure()
     try:

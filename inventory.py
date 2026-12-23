@@ -257,6 +257,10 @@ def _parse_groups(data: dict[str, Any]) -> dict[str, list[str]]:
     return groups
 
 
+class TargetNotFoundError(ValueError):
+    """A device or group name does not resolve against a readable inventory."""
+
+
 @dataclass(frozen=True)
 class Inventory:
     """Devices and groups parsed from one version of the inventory file."""
@@ -349,11 +353,11 @@ class Inventory:
             names = self.groups[device_or_group]
             unknown = [name for name in names if name not in self.devices]
             if unknown:
-                raise ValueError(
+                raise TargetNotFoundError(
                     f"group '{device_or_group}' references unknown device(s): {unknown}"
                 )
             return list(dict.fromkeys(names))
-        raise ValueError(f"no device or group named '{device_or_group}'")
+        raise TargetNotFoundError(f"no device or group named '{device_or_group}'")
 
 
 def load_inventory(path: str | Path | None = None) -> Inventory:
@@ -376,7 +380,7 @@ def load_groups() -> dict[str, list[str]]:
 def get_device_names(device_or_group: str) -> list[str]:
     """Resolve a device name, group name, or 'all' to a list of device names.
 
-    Raises ValueError if device_or_group is none of the above, or if a group
+    Raises TargetNotFoundError if device_or_group is none of the above, or if a group
     references a device name that is not defined in the inventory.
     """
     return load_inventory().get_device_names(device_or_group)
