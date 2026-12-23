@@ -685,3 +685,17 @@ def test_verify_written_file_reports_unknown_device_key(tmp_path: Path) -> None:
 
     assert status == "error"
     assert "enable_password" in message
+
+
+def test_main_append_reports_malformed_group_before_prompting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(KEY_ENV_VAR, generate_key())
+    target = tmp_path / "devices.toml"
+    original = '[groups]\ncore = "r1"\n'
+    target.write_text(original)
+    p, said = make_prompter(["a"], secrets=[])
+
+    assert main(["-f", str(target)], prompter=p) == 1
+    assert any("core" in line for line in said)
+    assert target.read_text() == original

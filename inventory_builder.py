@@ -51,6 +51,9 @@ GROUP_COLLIDES_WITH_DEVICE = (
 GROUPS_NOT_A_TABLE = (
     "'groups' はグループ名 = [デバイス名] のテーブルである必要があります。"
 )
+GROUP_MEMBERS_NOT_AN_ARRAY = (
+    "グループ '{name}' はデバイス名の配列である必要があります。"
+)
 
 
 class InventoryDataError(ValueError):
@@ -197,9 +200,14 @@ def collect_existing_names(doc: TOMLDocument) -> frozenset[str]:
 
 
 def _require_group_table(groups: object) -> Table:
-    """Reject a `groups` value that is not a table, as inventory.load_groups does."""
+    """Reject a malformed `groups` value, as inventory.load_groups does."""
     if not isinstance(groups, dict):
         raise InventoryDataError(GROUPS_NOT_A_TABLE)
+    for name, members in groups.items():
+        if not isinstance(members, list) or not all(
+            isinstance(member, str) for member in members
+        ):
+            raise InventoryDataError(GROUP_MEMBERS_NOT_AN_ARRAY.format(name=name))
     return cast(Table, groups)
 
 
@@ -290,13 +298,14 @@ def backup_file(path: Path) -> Path:
     The backup is owner-only, like atomic_write(): shutil.copy2 would preserve
     the source mode, so backing up a hand-written 0644 inventory would leave
     its credentials world-readable. O_CREAT applies the mode only to a file it
-    creates, hence the explicit chmod for a pre-existing backup.
+    creates, hence the explicit fchmod for a pre-existing backup, done before
+    any content is written.
     """
     backup = path.with_name(path.name + ".bak")
     fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "wb") as dst:
         dst.write(path.read_bytes())
-    os.chmod(backup, 0o600)
     return backup
 
 

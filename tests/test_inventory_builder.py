@@ -7,6 +7,8 @@ from typing import Any
 import pytest
 import tomlkit
 
+import inventory_builder
+
 from credential_crypto import KEY_ENV_VAR, decrypt_value, generate_key
 from inventory_builder import (
     EnteredDevice,
@@ -422,3 +424,33 @@ def test_backup_file_tightens_a_preexisting_loose_backup(tmp_path: Path) -> None
 
     assert stat.S_IMODE(backup.stat().st_mode) == 0o600
     assert backup.read_text() == 'password = "plaintext"\n'
+
+
+def test_backup_file_is_private_before_content_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "devices.toml"
+    target.write_text('password = "plaintext"\n')
+    stale = tmp_path / "devices.toml.bak"
+    stale.write_text("old\n")
+    stale.chmod(0o644)
+    original_fdopen = inventory_builder.os.fdopen
+    modes: list[int] = []
+
+    def inspect_fd(fd: int, *args: Any, **kwargs: Any) -> Any:
+        modes.append(stat.S_IMODE(inventory_builder.os.fstat(fd).st_mode))
+        return original_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(inventory_builder.os, "fdopen", inspect_fd)
+
+    backup_file(target)
+
+    assert modes == [0o600]
+
+
+@pytest.mark.parametrize("members", ['"r1"', "[1]", "{}"])
+def test_malformed_group_members_are_rejected(members: str) -> None:
+    doc = tomlkit.parse(f"[groups]\ncore = {members}\n")
+
+    with pytest.raises(InventoryDataError, match="core"):
+        collect_existing_group_names(doc)
