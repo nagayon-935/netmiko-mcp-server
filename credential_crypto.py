@@ -60,3 +60,7 @@ def decrypt_value(value: str) -> str:
             f"Startup Error: failed to decrypt an inventory value: invalid "
             f"{KEY_ENV_VAR} or corrupted token."
         ) from exc
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Startup Error: {KEY_ENV_VAR} is not a valid Fernet key."
+        ) from exc

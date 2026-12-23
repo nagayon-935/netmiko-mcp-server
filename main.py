@@ -213,7 +213,12 @@ def main() -> None:
             raise SystemExit(
                 f"Startup Error: {KEY_ENV_VAR} must be set to encrypt a value."
             )
-        print(encrypt_value(args.encrypt_value, key))
+        try:
+            print(encrypt_value(args.encrypt_value, key))
+        except ValueError as exc:
+            raise SystemExit(
+                f"Startup Error: {KEY_ENV_VAR} is not a valid Fernet key."
+            ) from exc
         return
 
     if args.tomlpath is None:
