@@ -23,7 +23,7 @@ from tomlkit import TOMLDocument
 from tomlkit.exceptions import TOMLKitError
 
 import inventory
-from credential_crypto import KEY_ENV_VAR, encrypt_value
+from credential_crypto import KEY_ENV_VAR, validate_key
 from inventory_builder import (
     EnteredDevice,
     InventoryDataError,
@@ -290,7 +290,7 @@ def render_summary(devices: Sequence[EnteredDevice]) -> str:
             lines.append(f"  port: {dev.port}")
         if dev.groups:
             lines.append(f"  groups: {', '.join(dev.groups)}")
-        for field in ("site", "role", "environment", "description"):
+        for field in inventory.METADATA_FIELDS:
             value = getattr(dev, field)
             if value:
                 lines.append(f"  {field}: {value}")
@@ -304,7 +304,7 @@ def resolve_encryption_key(p: Prompter) -> str | None:
     key = os.environ.get(KEY_ENV_VAR, "").strip()
     if key:
         try:
-            encrypt_value("probe", key)
+            validate_key(key)
         except (ValueError, TypeError) as exc:
             raise AbortRun(
                 1, f"Error: {KEY_ENV_VAR} is not a valid Fernet key: {exc}"
@@ -399,18 +399,14 @@ def verify_written_file(path: Path) -> tuple[str, str]:
     Returns ('ok', ''), ('warning', msg) when encrypted values cannot be
     checked without the key, or ('error', msg) when a device is invalid.
     """
-    saved = inventory.tomlpath
-    inventory.tomlpath = str(path)
     try:
-        inventory.load_inventory().describe_groups()
+        inventory.load_inventory(path).describe_groups()
         return "ok", ""
     except RuntimeError as exc:
         return "warning", str(exc)
     except (ValueError, TypeError) as exc:
         # TypeError: a device table carries a key Device.__init__ does not take.
         return "error", str(exc)
-    finally:
-        inventory.tomlpath = saved
 
 
 def _report_verification(p: Prompter, path: Path) -> int:

@@ -19,6 +19,11 @@ def generate_key() -> str:
     return Fernet.generate_key().decode("utf-8")
 
 
+def validate_key(key: str) -> None:
+    """Raise ValueError if key is not a well-formed Fernet key."""
+    Fernet(key.encode("utf-8"))
+
+
 def is_encrypted(value: str) -> bool:
     return value.startswith(ENC_PREFIX)
 

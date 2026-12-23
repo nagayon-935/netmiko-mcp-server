@@ -16,14 +16,12 @@ from pathlib import Path
 from typing import cast
 
 import tomlkit
-from netmiko.ssh_dispatcher import platforms, telnet_platforms
 from tomlkit import TOMLDocument
 from tomlkit.items import Array, Table
 
 from credential_crypto import encrypt_value
+from inventory import METADATA_FIELDS, VALID_DEVICE_TYPES
 from inventory import RESERVED_KEYS as RESERVED_TOML_KEYS
-
-VALID_DEVICE_TYPES: tuple[str, ...] = tuple(platforms) + tuple(telnet_platforms)
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 HOSTNAME_LABEL_RE = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
@@ -239,7 +237,7 @@ def device_to_table(dev: EnteredDevice, key: str | None) -> Table:
         table["secret"] = _maybe_encrypt(dev.secret, key)
     if dev.port is not None:
         table["port"] = dev.port
-    for field in ("site", "role", "environment", "description"):
+    for field in METADATA_FIELDS:
         value = getattr(dev, field)
         if value is not None:
             table[field] = value
