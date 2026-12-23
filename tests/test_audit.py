@@ -67,3 +67,13 @@ def test_fail_closed_handler_raises_on_write_error(tmp_path):
         audit.log_command_attempt(
             tool="t", device="d", command="c", verdict="ALLOWED", reason="ALLOWED"
         )
+
+
+def test_audit_log_is_private_from_creation(tmp_path, monkeypatch):
+    log_file = tmp_path / "audit.log"
+    # Without the follow-up chmod, only the creation mode is left to observe.
+    monkeypatch.setattr(audit.Path, "chmod", lambda self, mode: None)
+
+    audit.configure_audit_logger(str(log_file))
+
+    assert oct(log_file.stat().st_mode)[-3:] == "600"
